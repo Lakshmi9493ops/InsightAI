@@ -604,115 +604,112 @@ elif section == "Machine Learning":
 # DATASET SECTION
 # --------------------------------------------------
 
-elif section == "Dataset":
+# =========================
+# DATASET PREVIEW
+# =========================
 
-    st.header("🗂️ Dataset Explorer")
-    st.write("View, filter, clean and download your dataset.")
+elif page == "Dataset":
 
-    col1, col2, col3 = st.columns(3)
+    st.title("📁 Dataset Preview")
+    st.markdown("Explore your uploaded dataset, column details, and distributions.")
 
-    col1.metric("Rows", f"{df.shape[0]:,}")
-    col2.metric("Columns", f"{df.shape[1]:,}")
-    col3.metric("Missing Values", f"{int(df.isna().sum().sum()):,}")
+    if df is None or df.empty:
+        st.warning("Please upload a dataset to view the preview.")
+    else:
 
-    st.subheader("Dataset Preview")
+        # Dataset overview
+        st.subheader("📊 Dataset Overview")
 
-    st.dataframe(
-        df.head(100),
-        use_container_width=True
-    )
+        col1, col2, col3 = st.columns(3)
 
-    st.subheader("Filter Dataset")
+        with col1:
+            st.metric("Total Rows", df.shape[0])
 
-    filter_column = st.selectbox(
-        "Choose a column to filter",
-        ["None"] + list(df.columns)
-    )
+        with col2:
+            st.metric("Total Columns", df.shape[1])
 
-    filtered_data = df.copy()
+        with col3:
+            st.metric("Missing Values", int(df.isnull().sum().sum()))
 
-    if filter_column != "None":
-        values = df[filter_column].dropna().unique().tolist()
+        # Dataset preview
+        st.subheader("👀 Dataset Preview")
+        st.dataframe(df.head(20), use_container_width=True)
 
-        if len(values) > 0 and len(values) <= 100:
-            selected_values = st.multiselect(
-                "Select values",
-                options=values,
-                default=values
-            )
+        # Data types
+        st.subheader("🔍 Column Information")
 
-            filtered_data = df[
-                df[filter_column].isin(selected_values)
-            ]
+        column_info = pd.DataFrame({
+            "Column Name": df.columns,
+            "Data Type": df.dtypes.astype(str).values,
+            "Missing Values": df.isnull().sum().values,
+            "Unique Values": df.nunique().values
+        })
 
-        elif len(values) > 100:
-            search_value = st.text_input(
-                "Enter text to search in this column"
-            )
+        st.dataframe(column_info, use_container_width=True)
 
-            if search_value:
-                filtered_data = df[
-                    df[filter_column]
-                    .astype(str)
-                    .str.contains(
-                        search_value,
-                        case=False,
-                        na=False
-                    )
-                ]
+        # Statistical summary
+        st.subheader("📈 Statistical Summary")
 
-    st.write(
-        f"Showing {len(filtered_data):,} records."
-    )
-
-    st.dataframe(
-        filtered_data,
-        use_container_width=True
-    )
-
-    st.subheader("Data Cleaning")
-
-    if st.button("Remove Duplicate Rows"):
-        cleaned = df.drop_duplicates().copy()
-        st.session_state.working_data = cleaned
-        st.success(
-            f"Removed {len(df) - len(cleaned)} duplicate rows."
-        )
-        st.rerun()
-
-    if st.button("Remove Rows With Missing Values"):
-        cleaned = df.dropna().copy()
-        st.session_state.working_data = cleaned
-        st.success("Missing-value rows removed.")
-        st.rerun()
-
-    if st.button("Reset Dataset"):
-        if st.session_state.original_data is not None:
-            st.session_state.working_data = prepare_data(
-                st.session_state.original_data
-            )
-            st.success("Dataset reset to its original version.")
-            st.rerun()
-
-    st.subheader("Download Dataset")
-
-    csv_data = filtered_data.to_csv(index=False).encode("utf-8")
-
-    st.download_button(
-        label="Download Filtered Dataset as CSV",
-        data=csv_data,
-        file_name="insightai_dataset.csv",
-        mime="text/csv"
-    )
-
-    st.subheader("Numeric Summary")
-
-    numeric_data = df.select_dtypes(include=np.number)
-
-    if not numeric_data.empty:
         st.dataframe(
-            numeric_data.describe(),
+            df.describe(include="all").transpose(),
             use_container_width=True
         )
-    else:
-        st.info("No numeric columns are available.")
+
+        # Histogram
+        st.subheader("📊 Histogram")
+
+        numeric_columns = df.select_dtypes(include=["number"]).columns.tolist()
+
+        if numeric_columns:
+
+            selected_column = st.selectbox(
+                "Select a column for histogram",
+                numeric_columns
+            )
+
+            try:
+                import plotly.express as px
+
+                histogram_data = df[[selected_column]].dropna()
+
+                if not histogram_data.empty:
+                    fig = px.histogram(
+                        histogram_data,
+                        x=selected_column,
+                        nbins=30,
+                        title=f"Distribution of {selected_column}",
+                        labels={selected_column: selected_column}
+                    )
+
+                    fig.update_layout(
+                        template="plotly_white",
+                        height=450,
+                        xaxis_title=selected_column,
+                        yaxis_title="Frequency"
+                    )
+
+                    st.plotly_chart(fig, use_container_width=True)
+                else:
+                    st.info("No valid numeric values available for this column.")
+
+            except Exception as e:
+                st.error(f"Histogram error: {e}")
+
+        else:
+            st.info("No numeric columns found. Histogram cannot be generated.")
+
+        # Missing value analysis
+        st.subheader("🧹 Missing Value Analysis")
+
+        missing_data = df.isnull().sum()
+        missing_data = missing_data[missing_data > 0]
+
+        if not missing_data.empty:
+            missing_df = missing_data.reset_index()
+            missing_df.columns = ["Column", "Missing Values"]
+
+            st.bar_chart(
+                missing_df.set_index("Column")
+            )
+        else:
+            st.success("No missing values found in the dataset.")
