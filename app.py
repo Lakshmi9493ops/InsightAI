@@ -1,353 +1,718 @@
-import os
+
 import streamlit as st
 import pandas as pd
+import numpy as np
 import plotly.express as px
+from pathlib import Path
+from sklearn.model_selection import train_test_split
+from sklearn.ensemble import RandomForestRegressor, IsolationForest
+from sklearn.metrics import mean_absolute_error, r2_score
+from sklearn.linear_model import LinearRegression
 
-from backend.loader import load_dataset
-from backend.cleaning import remove_duplicates, remove_missing_values, fill_missing_values
-from backend.converter import convert_numeric
-from backend.correlation_insights import strongest_correlations
-from backend.report import dataset_report
-from backend.summary import dataset_summary
-from backend.kpi import calculate_kpis, profit_margin
-from backend.exporter import convert_to_csv
-from backend.eda import numerical_summary, correlation_heatmap, histogram
-from backend.charts import (
-    sales_by_category, sales_by_region, monthly_sales_trend,
-    profit_by_category, sales_by_segment, sales_by_market,
-    sales_by_year, sales_by_ship_mode, sales_by_priority
-)
-from backend.customer_segmentation import customer_segmentation
-from backend.product_segmentation import product_segmentation
-from backend.products import top_products
-from backend.customers import top_customers
-from backend.states import top_states
-from backend.countries import top_countries
-from backend.score import dashboard_score
-from backend.insights import business_insights
-from backend.forecasting import sales_forecast
-from backend.anomaly import detect_sales_outliers
-from backend.ml_sales_prediction import train_sales_model, predict_sales
+# --------------------------------------------------
+# PAGE SETTINGS
+# --------------------------------------------------
 
 st.set_page_config(
-    page_title="InsightAI | Business Analytics",
+    page_title="InsightAI",
     page_icon="📊",
-    layout="wide",
-    initial_sidebar_state="expanded"
-)
-
-# Optional CSS file: create assets/style.css to customize the appearance.
-css_path = os.path.join("assets", "style.css")
-if os.path.exists(css_path):
-    try:
-        with open(css_path, "r", encoding="utf-8") as css_file:
-            st.markdown(f"<style>{css_file.read()}</style>", unsafe_allow_html=True)
-    except OSError:
-        pass
-
-st.sidebar.title("📊 InsightAI")
-st.sidebar.caption("AI-Powered Business Analytics")
-page = st.sidebar.radio(
-    "Navigation",
-    ["Dashboard", "Analytics", "Machine Learning", "Dataset"],
-    key="navigation_page"
+    layout="wide"
 )
 
 st.title("📊 InsightAI")
-st.caption("Explore your data, understand performance, and discover business opportunities.")
+st.caption("Business Analytics and Machine Learning Dashboard")
 
-SAMPLE_PATH = os.path.join(
-    "datasets", "sample_superstore.csv", "SuperStoreOrders.csv"
+
+# --------------------------------------------------
+# DATA LOADING
+# --------------------------------------------------
+
+def load_sample_data():
+    possible_paths = [
+        Path("datasets/sample_superstore.csv/SuperStoreOrders.csv"),
+        Path("datasets/SuperStoreOrders.csv"),
+        Path("datasets/sample_superstore.csv"),
+        Path("SuperStoreOrders.csv"),
+        Path("sample_superstore.csv")
+    ]
+
+    for path in possible_paths:
+        if path.exists() and path.is_file():
+            try:
+                if path.suffix.lower() == ".xlsx":
+                    return pd.read_excel(path)
+                return pd.read_csv(path)
+            except Exception:
+                continue
+
+    return None
+
+
+def prepare_data(data):
+    data = data.copy()
+    data.columns = [str(col).strip() for col in data.columns]
+
+    for col in data.columns:
+        if "date" in col.lower():
+            data[col] = pd.to_datetime(data[col], errors="coerce")
+
+    for col in data.columns:
+        if col.lower() in [
+            "sales", "profit", "quantity", "discount"
+        ]:
+            data[col] = pd.to_numeric(data[col], errors="coerce")
+
+    return data
+
+
+def find_column(data, possible_names):
+    normalized = {
+        str(col).lower().replace("_", "").replace(" ", ""): col
+        for col in data.columns
+    }
+
+    for name in possible_names:
+        key = name.lower().replace("_", "").replace(" ", "")
+        if key in normalized:
+            return normalized[key]
+
+    return None
+
+
+# Load default dataset
+if "original_data" not in st.session_state:
+    st.session_state.original_data = load_sample_data()
+
+if "working_data" not in st.session_state:
+    if st.session_state.original_data is not None:
+        st.session_state.working_data = prepare_data(
+            st.session_state.original_data
+        )
+    else:
+        st.session_state.working_data = None
+
+
+# --------------------------------------------------
+# SIDEBAR NAVIGATION
+# --------------------------------------------------
+
+st.sidebar.title("InsightAI Navigation")
+
+section = st.sidebar.radio(
+    "Select Section",
+    [
+        "Dashboard",
+        "Analytics",
+        "Machine Learning",
+        "Dataset"
+    ]
 )
 
 st.sidebar.divider()
-st.sidebar.subheader("Dataset")
 
 uploaded_file = st.sidebar.file_uploader(
-    "Upload CSV or Excel",
-    type=["csv", "xlsx"],
-    key="insightai_upload"
+    "Upload CSV or Excel Dataset",
+    type=["csv", "xlsx"]
 )
 
-try:
-    if uploaded_file is not None:
-        source_df = load_dataset(uploaded_file)
-        source_label = uploaded_file.name
-    elif os.path.exists(SAMPLE_PATH):
-        source_df = pd.read_csv(SAMPLE_PATH)
-        source_label = "Built-in Superstore sample"
-    else:
-        st.info("Upload a CSV or Excel file to begin. The built-in sample dataset was not found.")
-        st.stop()
+if uploaded_file is not None:
+    try:
+        if uploaded_file.name.lower().endswith(".xlsx"):
+            uploaded_data = pd.read_excel(uploaded_file)
+        else:
+            uploaded_data = pd.read_csv(uploaded_file)
 
-    if source_df.empty:
-        st.error("The selected dataset is empty.")
-        st.stop()
+        st.session_state.original_data = uploaded_data
+        st.session_state.working_data = prepare_data(uploaded_data)
+        st.sidebar.success("Dataset uploaded successfully!")
 
-    # Keep a clean source copy so changing filters does not permanently remove rows.
-    if (
-        "loaded_source_name" not in st.session_state
-        or st.session_state.loaded_source_name != source_label
-        or uploaded_file is not None
-    ):
-        st.session_state.base_dataframe = source_df.copy()
-        st.session_state.loaded_source_name = source_label
+    except Exception as error:
+        st.sidebar.error(f"Upload error: {error}")
 
-except Exception as exc:
-    st.error(f"Could not load the dataset: {exc}")
+
+if st.session_state.working_data is None:
+    st.warning(
+        "No dataset found. Upload a CSV or Excel file using the sidebar."
+    )
     st.stop()
 
-base_df = st.session_state.base_dataframe.copy()
 
-# Data-cleaning actions are applied to the saved working dataset.
-if "working_dataframe" not in st.session_state:
-    st.session_state.working_dataframe = base_df.copy()
-
-if st.session_state.get("working_source_name") != source_label:
-    st.session_state.working_dataframe = base_df.copy()
-    st.session_state.working_source_name = source_label
-
-with st.sidebar.expander("🧹 Data cleaning", expanded=False):
-    clean_duplicates = st.checkbox("Remove duplicate rows")
-    drop_missing = st.checkbox("Remove rows with missing values")
-    fill_method = st.selectbox("Fill missing values", ["Do not fill", "Mean", "Median", "Mode"])
-    if st.button("Apply cleaning", use_container_width=True):
-        cleaned = st.session_state.working_dataframe.copy()
-        if clean_duplicates:
-            cleaned, removed = remove_duplicates(cleaned)
-            st.sidebar.success(f"Removed {removed} duplicate rows.")
-        if drop_missing:
-            cleaned, removed = remove_missing_values(cleaned)
-            st.sidebar.success(f"Removed {removed} rows with missing values.")
-        if fill_method != "Do not fill":
-            cleaned = fill_missing_values(cleaned, fill_method)
-        st.session_state.working_dataframe = cleaned
-        st.rerun()
-    if st.button("Reset to original dataset", use_container_width=True):
-        st.session_state.working_dataframe = base_df.copy()
-        st.rerun()
-
-df = st.session_state.working_dataframe.copy()
-
-# Convert common numeric fields safely, even when a CSV stores them as text.
-for col in ["sales", "profit", "quantity", "discount", "shipping_cost", "year"]:
-    if col in df.columns:
-        df[col] = pd.to_numeric(df[col], errors="coerce")
-
-st.sidebar.subheader("🔎 Filters")
-if "region" in df.columns:
-    region_options = ["All"] + sorted(df["region"].dropna().astype(str).unique().tolist())
-    chosen_region = st.sidebar.selectbox("Region", region_options)
-    if chosen_region != "All":
-        df = df[df["region"].astype(str) == chosen_region]
-
-if "category" in df.columns:
-    category_options = ["All"] + sorted(df["category"].dropna().astype(str).unique().tolist())
-    chosen_category = st.sidebar.selectbox("Category", category_options)
-    if chosen_category != "All":
-        df = df[df["category"].astype(str) == chosen_category]
+df = st.session_state.working_data.copy()
 
 if df.empty:
-    st.warning("No rows match the selected filters. Change the filters in the sidebar.")
+    st.warning("The dataset is empty.")
     st.stop()
 
-st.sidebar.caption(f"{len(df):,} rows in current view")
-st.caption(f"Dataset: **{source_label}** · {len(df):,} rows · {len(df.columns)} columns")
 
-def display_result(result, title, key):
-    """Display a backend result whether it is a Plotly figure, DataFrame, or scalar."""
-    if result is None:
-        st.info(f"{title} is not available for these columns.")
-    elif isinstance(result, pd.DataFrame):
-        st.dataframe(result, use_container_width=True)
-    elif hasattr(result, "to_dict") and not hasattr(result, "to_plotly_json"):
-        st.write(result)
-    elif hasattr(result, "to_plotly_json"):
-        st.plotly_chart(result, use_container_width=True, key=key)
-    else:
-        st.write(result)
+# Identify common columns
+sales_col = find_column(df, ["Sales"])
+profit_col = find_column(df, ["Profit"])
+quantity_col = find_column(df, ["Quantity"])
+date_col = find_column(df, ["Order Date", "Date"])
+category_col = find_column(df, ["Category"])
+region_col = find_column(df, ["Region"])
+customer_col = find_column(df, ["Customer ID", "Customer Name"])
+product_col = find_column(df, ["Product ID", "Product Name"])
 
-def safe_call(function, title, key, *args):
-    try:
-        result = function(*args)
-        display_result(result, title, key)
-        return result
-    except Exception as exc:
-        st.warning(f"{title} could not be generated: {exc}")
-        return None
 
-def metric_value(value, currency=False):
-    try:
-        number = float(value)
-        return f"${number:,.2f}" if currency else f"{number:,.0f}"
-    except (TypeError, ValueError):
-        return str(value)
+# --------------------------------------------------
+# DASHBOARD SECTION
+# --------------------------------------------------
 
-# ---------------- Dashboard ----------------
-if page == "Dashboard":
-    st.header("Executive Dashboard")
-    kpis = calculate_kpis(df)
-    c1, c2, c3, c4, c5 = st.columns(5)
-    c1.metric("Total sales", metric_value(kpis["sales"], True))
-    c2.metric("Total profit", metric_value(kpis["profit"], True))
-    c3.metric("Orders", metric_value(kpis["orders"]))
-    c4.metric("Countries", metric_value(kpis["countries"]))
-    c5.metric("Profit margin", f'{profit_margin(df):.2f}%')
+if section == "Dashboard":
 
-    st.divider()
-    left, right = st.columns([1, 2])
-    with left:
-        st.subheader("Business health")
-        st.metric("Data quality score", f"{dashboard_score(df)}/100")
-        summary = dataset_summary(df)
-        st.write(f"**Rows:** {summary['rows']:,}")
-        st.write(f"**Columns:** {summary['columns']}")
-        st.write(f"**Numeric columns:** {summary['numeric']}")
-        st.write(f"**Text columns:** {summary['text']}")
-        st.write(f"**Date columns:** {summary['date']}")
-    with right:
-        st.subheader("Business insights")
-        insights = business_insights(df)
-        if insights:
-            for insight in insights:
-                st.success(insight)
-        else:
-            st.info("No automatic insights could be generated from these columns.")
+    st.header("📊 Business Dashboard")
+    st.write("Overview of your business performance.")
 
-    st.divider()
-    st.subheader("Sales overview")
-    col1, col2 = st.columns(2)
-    with col1:
-        safe_call(sales_by_category, "Sales by category", "dash_category", df)
-    with col2:
-        safe_call(sales_by_region, "Sales by region", "dash_region", df)
+    col1, col2, col3, col4 = st.columns(4)
 
-# ---------------- Analytics ----------------
-elif page == "Analytics":
-    st.header("Business Analytics")
-    chart_functions = [
-        ("Sales by category", sales_by_category),
-        ("Sales by region", sales_by_region),
-        ("Monthly sales trend", monthly_sales_trend),
-        ("Profit by category", profit_by_category),
-        ("Top products", top_products),
-        ("Top customers", top_customers),
-        ("Sales by segment", sales_by_segment),
-        ("Sales by market", sales_by_market),
-        ("Sales by year", sales_by_year),
-        ("Sales by shipping mode", sales_by_ship_mode),
-        ("Sales by order priority", sales_by_priority),
-        ("Top states", top_states),
-        ("Top countries", top_countries),
-    ]
-    for index, (title, function) in enumerate(chart_functions):
-        with st.expander(title, expanded=index < 2):
-            safe_call(function, title, f"analytics_chart_{index}", df)
-
-    st.divider()
-    st.subheader("Customer segmentation")
-    safe_call(customer_segmentation, "Customer segmentation", "customer_segments", df)
-    st.subheader("Product segmentation")
-    safe_call(product_segmentation, "Product segmentation", "product_segments", df)
-    st.subheader("Strongest numeric correlations")
-    safe_call(strongest_correlations, "Correlation results", "correlation_results", df)
-
-# ---------------- Machine Learning ----------------
-elif page == "Machine Learning":
-    st.header("Machine Learning")
-    st.subheader("Sales prediction model")
-    st.write("The model uses quantity, discount, and profit to estimate sales. This is a simple educational regression model, not a guarantee of future sales.")
-
-    model_available = all(c in df.columns for c in ["quantity", "discount", "profit", "sales"])
-    if not model_available:
-        st.info("Sales prediction requires quantity, discount, profit, and sales columns.")
-    else:
-        if st.button("Train sales prediction model", type="primary"):
-            try:
-                model, score = train_sales_model(df)
-                if model is None:
-                    st.error("Not enough valid data to train the model.")
-                    st.session_state.pop("sales_model", None)
-                else:
-                    st.session_state.sales_model = model
-                    st.session_state.sales_model_score = score
-                    st.success("Model trained successfully.")
-            except Exception as exc:
-                st.error(f"Model training failed: {exc}")
-
-        if "sales_model" in st.session_state:
-            st.metric("Training R² score", f"{st.session_state.sales_model_score:.3f}")
-            p1, p2, p3 = st.columns(3)
-            with p1:
-                quantity = st.number_input("Quantity", min_value=0.0, value=1.0, step=1.0)
-            with p2:
-                discount = st.number_input("Discount", min_value=0.0, value=0.0, step=0.05)
-            with p3:
-                profit = st.number_input("Profit", value=10.0, step=1.0)
-            if st.button("Predict sales"):
-                try:
-                    prediction = predict_sales(
-                        st.session_state.sales_model, quantity, discount, profit
-                    )
-                    st.success(f"Estimated sales: ${prediction:,.2f}")
-                except Exception as exc:
-                    st.error(f"Prediction failed: {exc}")
-
-    st.divider()
-    st.subheader("Sales forecast")
-    if st.button("Generate forecast"):
-        safe_call(sales_forecast, "Sales forecast", "sales_forecast_chart", df)
-
-    st.divider()
-    st.subheader("Sales anomaly detection")
-    if st.button("Detect unusual sales rows"):
-        anomalies = safe_call(detect_sales_outliers, "Sales anomalies", "sales_anomalies", df)
-        if isinstance(anomalies, pd.DataFrame):
-            st.caption(f"{len(anomalies):,} potential outlier rows found.")
-
-# ---------------- Dataset ----------------
-elif page == "Dataset":
-    st.header("Dataset Explorer")
-    st.subheader("Data preview")
-    st.dataframe(df.head(200), use_container_width=True)
-
-    st.divider()
-    st.subheader("Column information")
-    info = pd.DataFrame({
-        "Column": df.columns,
-        "Data type": df.dtypes.astype(str).values,
-        "Missing values": df.isna().sum().values,
-        "Unique values": df.nunique(dropna=True).values,
-    })
-    st.dataframe(info, use_container_width=True)
-
-    st.divider()
-    st.subheader("Numerical summary")
-    safe_call(numerical_summary, "Numerical summary", "numerical_summary", df)
-
-    st.divider()
-    st.subheader("Correlation heatmap")
-    safe_call(correlation_heatmap, "Correlation heatmap", "dataset_heatmap", df)
-
-    numeric_columns = df.select_dtypes(include="number").columns.tolist()
-    if numeric_columns:
-        st.divider()
-        st.subheader("Column distribution")
-        chosen_numeric = st.selectbox("Choose a numeric column", numeric_columns)
-        safe_call(histogram, "Histogram", "dataset_histogram", df, chosen_numeric)
-
-    st.divider()
-    st.subheader("Dataset quality report")
-    st.json(dataset_report(df))
-
-    st.divider()
-    st.download_button(
-        "Download current dataset as CSV",
-        data=convert_to_csv(df),
-        file_name="insightai_dataset.csv",
-        mime="text/csv",
-        use_container_width=True,
+    total_sales = df[sales_col].sum() if sales_col else 0
+    total_profit = df[profit_col].sum() if profit_col else 0
+    total_orders = len(df)
+    total_customers = (
+        df[customer_col].nunique()
+        if customer_col else 0
     )
 
-st.divider()
-st.caption("InsightAI · AI-Powered Business Analytics Platform")
+    col1.metric("Total Sales", f"{total_sales:,.2f}")
+    col2.metric("Total Profit", f"{total_profit:,.2f}")
+    col3.metric("Total Records", f"{total_orders:,}")
+    col4.metric("Unique Customers", f"{total_customers:,}")
+
+    st.divider()
+
+    if date_col and sales_col:
+        chart_data = df.dropna(subset=[date_col]).copy()
+        chart_data["Month"] = (
+            chart_data[date_col].dt.to_period("M").astype(str)
+        )
+
+        monthly_sales = (
+            chart_data.groupby("Month")[sales_col]
+            .sum()
+            .reset_index()
+        )
+
+        st.subheader("Monthly Sales Trend")
+        fig = px.line(
+            monthly_sales,
+            x="Month",
+            y=sales_col,
+            markers=True,
+            title="Sales Over Time"
+        )
+        st.plotly_chart(fig, use_container_width=True)
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+        if category_col and sales_col:
+            category_sales = (
+                df.groupby(category_col)[sales_col]
+                .sum()
+                .reset_index()
+            )
+
+            st.subheader("Sales by Category")
+            fig = px.bar(
+                category_sales,
+                x=category_col,
+                y=sales_col,
+                color=category_col
+            )
+            st.plotly_chart(fig, use_container_width=True)
+
+    with col2:
+        if region_col and sales_col:
+            region_sales = (
+                df.groupby(region_col)[sales_col]
+                .sum()
+                .reset_index()
+            )
+
+            st.subheader("Sales by Region")
+            fig = px.pie(
+                region_sales,
+                names=region_col,
+                values=sales_col
+            )
+            st.plotly_chart(fig, use_container_width=True)
+
+
+# --------------------------------------------------
+# ANALYTICS SECTION
+# --------------------------------------------------
+
+elif section == "Analytics":
+
+    st.header("📈 Business Analytics")
+    st.write("Explore patterns and relationships in your business data.")
+
+    if sales_col:
+        st.subheader("Sales Statistics")
+        st.write(df[sales_col].describe())
+
+    if profit_col:
+        st.subheader("Profit Statistics")
+        st.write(df[profit_col].describe())
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+        if category_col and sales_col:
+            st.subheader("Category Performance")
+
+            category_analysis = (
+                df.groupby(category_col)
+                .agg({sales_col: "sum"})
+                .reset_index()
+            )
+
+            if profit_col:
+                profit_analysis = (
+                    df.groupby(category_col)[profit_col]
+                    .sum()
+                    .reset_index()
+                )
+                category_analysis = category_analysis.merge(
+                    profit_analysis,
+                    on=category_col
+                )
+
+            st.dataframe(
+                category_analysis,
+                use_container_width=True
+            )
+
+            fig = px.bar(
+                category_analysis,
+                x=category_col,
+                y=sales_col,
+                title="Category Sales Comparison"
+            )
+            st.plotly_chart(fig, use_container_width=True)
+
+    with col2:
+        if region_col and sales_col:
+            st.subheader("Regional Performance")
+
+            region_analysis = (
+                df.groupby(region_col)[sales_col]
+                .sum()
+                .reset_index()
+            )
+
+            st.dataframe(
+                region_analysis,
+                use_container_width=True
+            )
+
+            fig = px.bar(
+                region_analysis,
+                x=region_col,
+                y=sales_col,
+                title="Regional Sales Comparison"
+            )
+            st.plotly_chart(fig, use_container_width=True)
+
+    st.subheader("Correlation Analysis")
+
+    numeric_data = df.select_dtypes(include=np.number)
+
+    if numeric_data.shape[1] >= 2:
+        correlation = numeric_data.corr()
+
+        fig = px.imshow(
+            correlation,
+            text_auto=True,
+            aspect="auto",
+            title="Correlation Heatmap"
+        )
+        st.plotly_chart(fig, use_container_width=True)
+    else:
+        st.info("At least two numeric columns are needed for correlation.")
+
+    if customer_col and sales_col:
+        st.subheader("Top Customers")
+
+        top_customers = (
+            df.groupby(customer_col)[sales_col]
+            .sum()
+            .sort_values(ascending=False)
+            .head(10)
+            .reset_index()
+        )
+
+        st.dataframe(top_customers, use_container_width=True)
+
+
+# --------------------------------------------------
+# MACHINE LEARNING SECTION
+# --------------------------------------------------
+
+elif section == "Machine Learning":
+
+    st.header("🤖 Machine Learning")
+    st.write("Sales prediction, forecasting and anomaly detection.")
+
+    if not sales_col:
+        st.warning("A Sales column is required for machine learning.")
+        st.stop()
+
+    # Sales prediction
+    st.subheader("1. Sales Prediction")
+
+    excluded_columns = [
+        sales_col,
+        date_col,
+        customer_col,
+        product_col
+    ]
+
+    feature_data = df.drop(
+        columns=[
+            col for col in excluded_columns
+            if col is not None and col in df.columns
+        ],
+        errors="ignore"
+    )
+
+    feature_data = feature_data.select_dtypes(
+        include=[np.number, "object", "category"]
+    )
+
+    feature_data = feature_data.loc[
+        :, feature_data.nunique(dropna=True) > 1
+    ]
+
+    feature_data = feature_data.replace(
+        [np.inf, -np.inf], np.nan
+    )
+
+    feature_data = pd.get_dummies(
+        feature_data,
+        drop_first=True
+    )
+
+    model_data = pd.concat(
+        [feature_data, df[sales_col].rename("target")],
+        axis=1
+    ).dropna()
+
+    if (
+        model_data.shape[0] >= 10
+        and model_data.shape[1] >= 2
+    ):
+        X = model_data.drop(columns=["target"])
+        y = model_data["target"]
+
+        if X.shape[1] > 0:
+            X_train, X_test, y_train, y_test = train_test_split(
+                X,
+                y,
+                test_size=0.2,
+                random_state=42
+            )
+
+            model = RandomForestRegressor(
+                n_estimators=100,
+                random_state=42
+            )
+
+            model.fit(X_train, y_train)
+            predictions = model.predict(X_test)
+
+            mae = mean_absolute_error(y_test, predictions)
+            score = r2_score(y_test, predictions)
+
+            col1, col2 = st.columns(2)
+            col1.metric("Mean Absolute Error", f"{mae:,.2f}")
+            col2.metric("R² Score", f"{score:.3f}")
+
+            prediction_results = pd.DataFrame({
+                "Actual Sales": y_test.values,
+                "Predicted Sales": predictions
+            })
+
+            st.write("Prediction Results")
+            st.dataframe(
+                prediction_results.head(20),
+                use_container_width=True
+            )
+
+            fig = px.scatter(
+                prediction_results,
+                x="Actual Sales",
+                y="Predicted Sales",
+                title="Actual vs Predicted Sales"
+            )
+            st.plotly_chart(fig, use_container_width=True)
+
+        else:
+            st.info("No suitable feature columns were found.")
+    else:
+        st.info(
+            "Not enough usable rows or features for sales prediction."
+        )
+
+    # Sales forecasting
+    st.divider()
+    st.subheader("2. Sales Forecasting")
+
+    if date_col:
+        forecast_data = df.dropna(
+            subset=[date_col, sales_col]
+        ).copy()
+
+        if not forecast_data.empty:
+            forecast_data["Month"] = (
+                forecast_data[date_col]
+                .dt.to_period("M")
+                .dt.to_timestamp()
+            )
+
+            monthly = (
+                forecast_data.groupby("Month")[sales_col]
+                .sum()
+                .reset_index()
+                .sort_values("Month")
+            )
+
+            if len(monthly) >= 3:
+                monthly["Time"] = np.arange(len(monthly))
+
+                forecast_model = LinearRegression()
+                forecast_model.fit(
+                    monthly[["Time"]],
+                    monthly[sales_col]
+                )
+
+                periods = st.slider(
+                    "Forecast months",
+                    min_value=1,
+                    max_value=12,
+                    value=3
+                )
+
+                future_time = np.arange(
+                    len(monthly),
+                    len(monthly) + periods
+                )
+
+                future_dates = pd.date_range(
+                    start=monthly["Month"].max()
+                    + pd.DateOffset(months=1),
+                    periods=periods,
+                    freq="MS"
+                )
+
+                future_sales = forecast_model.predict(
+                    future_time.reshape(-1, 1)
+                )
+
+                future = pd.DataFrame({
+                    "Month": future_dates,
+                    "Sales": future_sales,
+                    "Type": "Forecast"
+                })
+
+                historical = monthly[["Month", sales_col]].rename(
+                    columns={sales_col: "Sales"}
+                )
+                historical["Type"] = "Historical"
+
+                combined = pd.concat(
+                    [historical, future],
+                    ignore_index=True
+                )
+
+                fig = px.line(
+                    combined,
+                    x="Month",
+                    y="Sales",
+                    color="Type",
+                    markers=True,
+                    title="Historical Sales and Forecast"
+                )
+
+                st.plotly_chart(
+                    fig,
+                    use_container_width=True
+                )
+
+                st.dataframe(future, use_container_width=True)
+
+            else:
+                st.info(
+                    "At least three months of data are needed for forecasting."
+                )
+        else:
+            st.info("No valid dates were found.")
+    else:
+        st.info("A date column is needed for sales forecasting.")
+
+    # Anomaly detection
+    st.divider()
+    st.subheader("3. Anomaly Detection")
+
+    anomaly_columns = [
+        col for col in [sales_col, profit_col, quantity_col]
+        if col is not None
+    ]
+
+    if anomaly_columns and len(df) >= 10:
+        anomaly_data = df[anomaly_columns].apply(
+            pd.to_numeric,
+            errors="coerce"
+        ).dropna()
+
+        if len(anomaly_data) >= 10:
+            detector = IsolationForest(
+                contamination=0.05,
+                random_state=42
+            )
+
+            labels = detector.fit_predict(anomaly_data)
+
+            anomaly_results = df.loc[
+                anomaly_data.index
+            ].copy()
+
+            anomaly_results["Anomaly"] = np.where(
+                labels == -1,
+                "Anomaly",
+                "Normal"
+            )
+
+            st.write(
+                anomaly_results[
+                    anomaly_results["Anomaly"] == "Anomaly"
+                ]
+            )
+
+            st.metric(
+                "Anomalies Detected",
+                int((labels == -1).sum())
+            )
+        else:
+            st.info("Not enough valid numeric records.")
+    else:
+        st.info("More data is needed for anomaly detection.")
+
+
+# --------------------------------------------------
+# DATASET SECTION
+# --------------------------------------------------
+
+elif section == "Dataset":
+
+    st.header("🗂️ Dataset Explorer")
+    st.write("View, filter, clean and download your dataset.")
+
+    col1, col2, col3 = st.columns(3)
+
+    col1.metric("Rows", f"{df.shape[0]:,}")
+    col2.metric("Columns", f"{df.shape[1]:,}")
+    col3.metric("Missing Values", f"{int(df.isna().sum().sum()):,}")
+
+    st.subheader("Dataset Preview")
+
+    st.dataframe(
+        df.head(100),
+        use_container_width=True
+    )
+
+    st.subheader("Filter Dataset")
+
+    filter_column = st.selectbox(
+        "Choose a column to filter",
+        ["None"] + list(df.columns)
+    )
+
+    filtered_data = df.copy()
+
+    if filter_column != "None":
+        values = df[filter_column].dropna().unique().tolist()
+
+        if len(values) > 0 and len(values) <= 100:
+            selected_values = st.multiselect(
+                "Select values",
+                options=values,
+                default=values
+            )
+
+            filtered_data = df[
+                df[filter_column].isin(selected_values)
+            ]
+
+        elif len(values) > 100:
+            search_value = st.text_input(
+                "Enter text to search in this column"
+            )
+
+            if search_value:
+                filtered_data = df[
+                    df[filter_column]
+                    .astype(str)
+                    .str.contains(
+                        search_value,
+                        case=False,
+                        na=False
+                    )
+                ]
+
+    st.write(
+        f"Showing {len(filtered_data):,} records."
+    )
+
+    st.dataframe(
+        filtered_data,
+        use_container_width=True
+    )
+
+    st.subheader("Data Cleaning")
+
+    if st.button("Remove Duplicate Rows"):
+        cleaned = df.drop_duplicates().copy()
+        st.session_state.working_data = cleaned
+        st.success(
+            f"Removed {len(df) - len(cleaned)} duplicate rows."
+        )
+        st.rerun()
+
+    if st.button("Remove Rows With Missing Values"):
+        cleaned = df.dropna().copy()
+        st.session_state.working_data = cleaned
+        st.success("Missing-value rows removed.")
+        st.rerun()
+
+    if st.button("Reset Dataset"):
+        if st.session_state.original_data is not None:
+            st.session_state.working_data = prepare_data(
+                st.session_state.original_data
+            )
+            st.success("Dataset reset to its original version.")
+            st.rerun()
+
+    st.subheader("Download Dataset")
+
+    csv_data = filtered_data.to_csv(index=False).encode("utf-8")
+
+    st.download_button(
+        label="Download Filtered Dataset as CSV",
+        data=csv_data,
+        file_name="insightai_dataset.csv",
+        mime="text/csv"
+    )
+
+    st.subheader("Numeric Summary")
+
+    numeric_data = df.select_dtypes(include=np.number)
+
+    if not numeric_data.empty:
+        st.dataframe(
+            numeric_data.describe(),
+            use_container_width=True
+        )
+    else:
+        st.info("No numeric columns are available.")
